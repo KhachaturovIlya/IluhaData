@@ -106,14 +106,24 @@ CREATE TABLE employee_recipients (
     employee_id BIGINT NOT NULL UNIQUE REFERENCES employees(employee_id) ON DELETE RESTRICT
 );
 
+-- E8. Мероприятие
+CREATE TABLE events (
+    event_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    debtor_id BIGINT NOT NULL REFERENCES debtors(debtor_id) ON DELETE RESTRICT,
+    event_date DATE NOT NULL,
+    event_time TIME NOT NULL
+);
+
 -- E7. Исходящий документ
 CREATE TABLE outgoing_documents (
     outgoing_document_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     recipient_id BIGINT NOT NULL REFERENCES recipients(recipient_id) ON DELETE RESTRICT,
     accountant_employee_id BIGINT NOT NULL REFERENCES employees(employee_id) ON DELETE RESTRICT,
+    event_id BIGINT REFERENCES events(event_id) ON DELETE RESTRICT,
     plan_item_id BIGINT REFERENCES payment_plans(plan_item_id) ON DELETE RESTRICT,
     payment_sum NUMERIC(12, 2) NOT NULL CHECK (payment_sum > 0.00),
-    payment_date DATE NOT NULL
+    payment_date DATE NOT NULL,
+    UNIQUE (event_id, recipient_id)
 );
 
 -- E9. Услуга
@@ -122,13 +132,6 @@ CREATE TABLE services (
     service_name VARCHAR(150) NOT NULL UNIQUE,
     description TEXT,
     price NUMERIC(12, 2) NOT NULL CHECK (price > 0.00)
-);
-
--- E8. Мероприятие
-CREATE TABLE events (
-    event_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    debtor_id BIGINT NOT NULL REFERENCES debtors(debtor_id) ON DELETE RESTRICT,
-    event_date DATE NOT NULL
 );
 
 -- МероприятиеСотрудник

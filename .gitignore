@@ -1,0 +1,9 @@
+labInfo/
+/res/
+gen/
+
+.env
+.venv/
+
+__pycache__/
+*.pyc

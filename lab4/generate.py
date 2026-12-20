@@ -1,6 +1,6 @@
 import os
 import random
-from datetime import timedelta
+from datetime import time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 import psycopg2
@@ -27,36 +27,6 @@ PENALTY_RATE = Decimal("0.05")
 MANAGER_SHARE = Decimal("0.10")
 EVENT_PAYMENT = Decimal("300.00")
 CENT = Decimal("0.01")
-
-POSITIONS = [("MGR", "менеджер"), ("ACC", "бухгалтер"), ("COL", "коллектор"), ("ADM", "администратор")]
-POS_MANAGER, POS_ACCOUNTANT, POS_COLLECTOR, POS_ADMIN = 1, 2, 3, 4
-
-SERVICES = [
-    ("Телефонный звонок должнику", "Первичный контакт и напоминание о долге"),
-    ("Звонок доверенному лицу", "Уточнение контактов и информирование доверенного лица"),
-    ("SMS-напоминание", "Отправка сообщения с реквизитами и сроками платежа"),
-    ("Письменное уведомление", "Заказное письмо с требованием погасить задолженность"),
-    ("Выезд по месту жительства", "Личная беседа с должником по адресу проживания"),
-    ("Выезд по месту работы", "Встреча с должником на работе"),
-    ("Переговоры о реструктуризации", "Согласование нового графика платежей"),
-    ("Досудебная претензия", "Подготовка и вручение претензии"),
-    ("Проверка адреса проживания", "Подтверждение актуального адреса"),
-    ("Проверка места работы", "Подтверждение места работы и дохода"),
-    ("Встреча в отделении", "Приглашение должника в отделение агентства"),
-    ("Разъяснение последствий неуплаты", "Информирование о пенях и сроках давности"),
-    ("Согласование частичной оплаты", "Договорённость о внесении части долга"),
-    ("Контрольный звонок", "Проверка выполнения договорённостей"),
-    ("Повторный выезд", "Повторное посещение должника"),
-    ("Опрос соседей", "Уточнение места нахождения должника"),
-    ("Оформление расписки", "Фиксация обязательства должника письменно"),
-    ("Сопровождение платежа", "Помощь должнику в проведении оплаты"),
-    ("Вручение графика платежей", "Передача плана выплат под подпись"),
-    ("Предупреждение о передаче приставам", "Уведомление о последствиях по истечении срока"),
-    ("Мессенджер-уведомление", "Напоминание через мессенджер"),
-    ("Личный визит с уведомлением", "Вручение документов лично"),
-    ("Переговоры с поручителем", "Обсуждение погашения с поручителем"),
-    ("Сверка данных по договору", "Уточнение суммы и сроков с должником"),
-]
 
 fake = Faker("ru_RU")
 
@@ -164,20 +134,17 @@ def simulate_contract(sign_date, debt, today):
     return items, penalties
 
 
-def generate_data(today):
+def generate_data(today, positions, service_ids):
     random.seed(SEED)
     Faker.seed(SEED)
     passport = passport_factory()
-
-    # E11. Должность
-    positions = list(POSITIONS)
 
     # E10. Сотрудник (сначала админы, затем менеджеры, бухгалтеры, коллекторы)
     employees, fire_dates = [], {}
     for i in range(1, N_ADMINS + 1):
         hire = today - timedelta(days=3000 - i * 5)
         hired_by = None if i == 1 else random.randint(1, i - 1)
-        employees.append((person_name(), passport(), POS_ADMIN, fake.phone_number(), fake.email(),
+        employees.append((person_name(), passport(), positions["ADM"], fake.phone_number(), fake.email(),
                           hire, None, hired_by, None))
     admin_ids = list(range(1, N_ADMINS + 1))
 
@@ -192,9 +159,9 @@ def generate_data(today):
                               hire, fire, random.choice(admin_ids), fired_by))
             fire_dates[len(employees)] = fire
 
-    add_staff(POS_MANAGER, N_MANAGERS, False)
-    add_staff(POS_ACCOUNTANT, N_ACCOUNTANTS, False)
-    add_staff(POS_COLLECTOR, N_COLLECTORS, True)
+    add_staff(positions["MGR"], N_MANAGERS, False)
+    add_staff(positions["ACC"], N_ACCOUNTANTS, False)
+    add_staff(positions["COL"], N_COLLECTORS, True)
     manager_ids = list(range(N_ADMINS + 1, N_ADMINS + N_MANAGERS + 1))
     accountant_ids = list(range(manager_ids[-1] + 1, manager_ids[-1] + N_ACCOUNTANTS + 1))
     collector_ids = list(range(accountant_ids[-1] + 1, accountant_ids[-1] + N_COLLECTORS + 1))
@@ -262,20 +229,24 @@ def generate_data(today):
                 if item["penalty"]:
                     continue
                 reward = money(item["sum"] * reward_percent / 100)
-                outgoing.append((client_id, accountant_id, item["id"],
+                outgoing.append((client_id, accountant_id, item["id"], None,
                                  item["sum"] - reward, out_date))
-                outgoing.append((N_CLIENTS + manager_id, accountant_id, item["id"],
+                outgoing.append((N_CLIENTS + manager_id, accountant_id, item["id"], None,
                                  money(reward * MANAGER_SHARE), out_date))
-
-    # E9. Услуга
-    services = [(name, description, Decimal(random.randrange(4, 80)) * 100)
-                for name, description in SERVICES]
 
     # E8. Мероприятие, участники и услуги
     events, event_employees, event_services = [], [], []
+    event_dates = {}
     for event_id in range(1, N_EVENTS + 1):
-        event_date = today - timedelta(days=random.randint(0, HISTORY_DAYS))
-        events.append((random.randint(1, N_DEBTORS), event_date))
+        # Разносим мероприятия одного должника за пределы интервала ±4 суток.
+        while True:
+            event_date = today - timedelta(days=random.randint(0, HISTORY_DAYS))
+            debtor_id = random.randint(1, N_DEBTORS)
+            if all(abs((event_date - d).days) > 4 for d in event_dates.get(debtor_id, [])):
+                break
+        event_dates.setdefault(debtor_id, []).append(event_date)
+        event_time = time(random.randrange(7, 21), random.randrange(60))
+        events.append((debtor_id, event_date, event_time))
 
         participants = []
         wanted = random.randint(2, 4)
@@ -286,11 +257,12 @@ def generate_data(today):
                 participants.append(collector_id)
         for collector_id in participants:
             event_employees.append((collector_id, event_id))
-            outgoing.append((N_CLIENTS + collector_id, random.choice(accountant_ids), None,
-                             EVENT_PAYMENT,
-                             min(today, event_date + timedelta(days=random.randint(0, 2)))))
+            if event_date < today:
+                outgoing.append((N_CLIENTS + collector_id, random.choice(accountant_ids), None,
+                                 event_id, EVENT_PAYMENT,
+                                 min(today, event_date + timedelta(days=random.randint(0, 2)))))
 
-        for service_id in random.sample(range(1, len(services) + 1), random.randint(1, 3)):
+        for service_id in random.sample(service_ids, random.randint(1, 3)):
             if event_date >= today - timedelta(days=1):
                 successful = None
             else:
@@ -298,7 +270,6 @@ def generate_data(today):
             event_services.append((service_id, event_id, successful))
 
     return [
-        ("positions", "position_code, position_name", positions, False),
         ("employees", "full_name, passport_number, position_id, phone, email, hire_date, fire_date, "
                       "hired_by_employee_id, fired_by_employee_id", employees, False),
         ("departments", "address, admin_employee_id, phone, extra_info", departments, False),
@@ -313,52 +284,65 @@ def generate_data(today):
         ("recipients", "recipient_id", recipients, True),
         ("client_recipients", "recipient_id, client_id", client_recipients, False),
         ("employee_recipients", "recipient_id, employee_id", employee_recipients, False),
-        ("outgoing_documents", "recipient_id, accountant_employee_id, plan_item_id, "
-                               "payment_sum, payment_date", outgoing, False),
-        ("services", "service_name, description, price", services, False),
-        ("events", "debtor_id, event_date", events, False),
+        ("events", "debtor_id, event_date, event_time", events, False),
         ("event_employees", "employee_id, event_id", event_employees, False),
         ("event_services", "service_id, event_id, is_successful", event_services, False),
+        ("outgoing_documents", "recipient_id, accountant_employee_id, plan_item_id, event_id, "
+                               "payment_sum, payment_date", outgoing, False),
     ]
 
 
-def main():
+def connection_config():
     load_dotenv()
-    config = {
+    return {
         "dbname": os.getenv("DB_NAME"),
         "user": os.getenv("DB_USER"),
         "password": os.getenv("DB_PASSWORD"),
         "host": os.getenv("DB_HOST"),
         "port": os.getenv("DB_PORT"),
     }
-    conn = psycopg2.connect(**config)
+
+
+def load_test_data(cur):
+    cur.execute("SELECT position_code, position_id FROM positions")
+    positions = dict(cur.fetchall())
+    cur.execute("SELECT service_id FROM services ORDER BY service_id")
+    service_ids = [row[0] for row in cur.fetchall()]
+    if not {"MGR", "ACC", "COL", "ADM"} <= positions.keys() or len(service_ids) < 3:
+        raise SystemExit("Сначала заполните справочники из initialData.sql.")
+
+    cur.execute("SELECT CURRENT_DATE")
+    data = generate_data(cur.fetchone()[0], positions, service_ids)
+    cur.execute("LOCK TABLE " + ", ".join(table for table, _, _, _ in data) + " IN EXCLUSIVE MODE")
+    for table, _, _, _ in data:
+        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table})")
+        if cur.fetchone()[0]:
+            raise SystemExit(f"Таблица {table} уже содержит данные. Повторная загрузка отменена.")
+    for table, columns, rows, override_identity in data:
+        cur.execute(
+            "SELECT attname FROM pg_attribute WHERE attrelid = %s::regclass AND attidentity <> ''",
+            (table,),
+        )
+        identity_columns = [name for (name,) in cur.fetchall()]
+        for identity_column in identity_columns:
+            cur.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} RESTART WITH 1").format(
+                sql.Identifier(table), sql.Identifier(identity_column),
+            ))
+        if rows:
+            overriding = " OVERRIDING SYSTEM VALUE" if override_identity else ""
+            execute_values(cur, f"INSERT INTO {table} ({columns}){overriding} VALUES %s",
+                           rows, page_size=5000)
+            if override_identity:
+                cur.execute("SELECT setval(pg_get_serial_sequence(%s, %s), %s)",
+                            (table, identity_columns[0], len(rows)))
+        print(f"{table}: {len(rows)}")
+
+
+def main():
+    conn = psycopg2.connect(**connection_config())
     try:
         with conn, conn.cursor() as cur:
-            cur.execute("SELECT CURRENT_DATE")
-            data = generate_data(cur.fetchone()[0])
-            cur.execute("LOCK TABLE " + ", ".join(table for table, _, _, _ in data) + " IN EXCLUSIVE MODE")
-            for table, _, _, _ in data:
-                cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table})")
-                if cur.fetchone()[0]:
-                    raise SystemExit(f"Таблица {table} уже содержит данные. Нужна пустая схема.")
-            for table, columns, rows, override_identity in data:
-                cur.execute(
-                    "SELECT attname FROM pg_attribute WHERE attrelid = %s::regclass AND attidentity <> ''",
-                    (table,),
-                )
-                identity_columns = [name for (name,) in cur.fetchall()]
-                for identity_column in identity_columns:
-                    cur.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} RESTART WITH 1").format(
-                        sql.Identifier(table), sql.Identifier(identity_column),
-                    ))
-                if rows:
-                    overriding = " OVERRIDING SYSTEM VALUE" if override_identity else ""
-                    execute_values(cur, f"INSERT INTO {table} ({columns}){overriding} VALUES %s",
-                                   rows, page_size=5000)
-                    if override_identity:
-                        cur.execute("SELECT setval(pg_get_serial_sequence(%s, %s), %s)",
-                                    (table, identity_columns[0], len(rows)))
-                print(f"{table}: {len(rows)}")
+            load_test_data(cur)
         print("Тестовые данные загружены.")
     finally:
         conn.close()
